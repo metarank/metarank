@@ -143,7 +143,7 @@ object LambdaMARTRanker extends Logging {
 
     private def query(ctv: ClickthroughValues): QueryMetadata =
       QueryMetadata(
-        query = ClickthroughQuery(ctv.values, ctv.ct.interactions, ctv, config.weights, desc),
+        query = ClickthroughQuery(ctv.values, ctv.ct.interactions, ctv.id.value, config.weights, desc),
         ts = ctv.ct.ts,
         user = ctv.ct.user,
         fields = ctv.ct.rankingFields

@@ -121,10 +121,23 @@ class LambdaMARTRankerTest extends PredictorSuite[LambdaMARTConfig, QueryRequest
     loaded.booster.predictMat(row, 2, 2).toList shouldBe model.booster.predictMat(row, 2, 2).toList
   }
 
-  it should "make no categorical splits with exact and roundtrip the model" in {
-    val model = fitCategorical("exact")
-    categoricalSplits(model) shouldBe false
-    val pred   = LambdaMARTPredictor("foo", model.conf, catDesc)
+  it should "reject exact with categorical features" in {
+    val result = Try(fitCategorical("exact"))
+    result should matchPattern {
+      case Failure(e: IllegalArgumentException) if e.getMessage.contains("treeMethod 'exact'") =>
+    }
+  }
+
+  it should "train with exact on numerical features and roundtrip the model" in {
+    val numDesc = DatasetDescriptor(List(SingularFeature("cat"), SingularFeature("num")))
+    val numData = Dataset(numDesc, catDataset.groups)
+    val conf = LambdaMARTConfig(
+      backend = XGBoostConfig(iterations = 10, treeMethod = "exact"),
+      features = NonEmptyList.of(FeatureName("cat"), FeatureName("num")),
+      weights = Map("click" -> 1.0)
+    )
+    val pred   = LambdaMARTPredictor("foo", conf, numDesc)
+    val model  = LambdaMARTModel("foo", conf, pred.makeBooster(Split(numData, numData)), Nil)
     val loaded = pred.load(model.save()).unsafeRunSync()
     val row    = Array(3.0, 0.5, 4.0, 0.5)
     loaded.booster.predictMat(row, 2, 2).toList shouldBe model.booster.predictMat(row, 2, 2).toList

@@ -35,12 +35,16 @@ object TrendingRecommender {
   case class TrendingPredictor(name: String, config: TrendingConfig)
       extends RecommendPredictor[TrendingConfig, TrendingModel]
       with Logging {
-    override def fit(data: fs2.Stream[IO, TrainValues]): IO[TrendingModel] = for {
-      ints <- data
+    type TrainData = List[ItemInteraction]
+
+    override def prepare(data: fs2.Stream[IO, TrainValues]): IO[List[ItemInteraction]] =
+      data
         .collect { case ct: ClickthroughValues => ct }
         .flatMap(ct => fs2.Stream(ct.ct.interactions.map(ti => ItemInteraction(ti.item, ti.tpe, ct.ct.ts))*))
         .compile
         .toList
+
+    override def train(ints: List[ItemInteraction]): IO[TrendingModel] = for {
       now   <- IO.fromOption(ints.map(_.ts).maxByOption(_.ts))(new Exception("no interactions found"))
       _     <- info(s"loaded ${ints.size} interactions")
       items <- IO.fromOption(NonEmptyList.fromList(ints.map(_.item).distinct))(new Exception("no interactions found"))

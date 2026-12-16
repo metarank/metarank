@@ -46,7 +46,7 @@ lazy val root = (project in file("."))
       "org.scalatest"        %% "scalatest"           % scalatestVersion % "test,it",
       "org.scalactic"        %% "scalactic"           % scalatestVersion % "test,it",
       "org.scalatestplus"    %% "scalacheck-1-19"     % "3.2.20.0"       % "test,it",
-      "ch.qos.logback"        % "logback-classic"     % "1.6.5",
+      "ch.qos.logback"        % "logback-classic"     % "1.6.8",
       "io.circe"             %% "circe-yaml"          % circeYamlVersion,
       "io.circe"             %% "circe-core"          % circeVersion,
       "io.circe"             %% "circe-generic"       % circeVersion,
@@ -54,7 +54,7 @@ lazy val root = (project in file("."))
       "com.github.pathikrit" %% "better-files"        % "3.9.2",
       "org.rogach"           %% "scallop"             % "6.0.1",
       "com.github.blemale"   %% "scaffeine"           % "5.3.0",
-      "org.apache.kafka"      % "kafka-clients"       % "4.3.2",
+      "org.apache.kafka"      % "kafka-clients"       % "4.4.0",
       ("org.apache.pulsar"    % "pulsar-client"       % pulsarVersion).excludeAll(
         ExclusionRule("org.bouncycastle", "bcprov-ext-jdk18on")
       ),
@@ -80,9 +80,9 @@ lazy val root = (project in file("."))
       // lettuce 7.x needs netty 4.2 while awssdk's netty-nio-client is built on 4.1; the conflicting
       // monolithic netty-codec is excluded from awssdk below (pulsar shades its own netty, so is unaffected)
       "io.lettuce"         % "lettuce-core"                              % "7.7.0.RELEASE",
-      "com.google.guava"   % "guava"                                     % "33.7.2-jre",
+      "com.google.guava"   % "guava"                                     % "33.8.0-jre",
       "commons-io"         % "commons-io"                                % "2.22.0",
-      "io.sentry"          % "sentry-logback"                            % "8.59.0",
+      "io.sentry"          % "sentry-logback"                            % "8.68.0",
       "com.fasterxml.util" % "java-merge-sort"                           % "1.1.0",
       "io.prometheus"      % "prometheus-metrics-core"                   % prometheusVersion,
       "io.prometheus"      % "prometheus-metrics-instrumentation-jvm"    % prometheusVersion,
@@ -98,11 +98,11 @@ lazy val root = (project in file("."))
         ExclusionRule("org.jetbrains.kotlin", "kotlin-stdlib-jdk8"),
         ExclusionRule("org.jetbrains.kotlin", "kotlin-stdlib-common")
       ),
-      "org.rocksdb"               % "rocksdbjni"     % "11.1.1",
+      "org.rocksdb"               % "rocksdbjni"     % "11.1.2",
       ("org.mapdb"                % "mapdb"          % "3.1.0").exclude("net.jpountz.lz4", "lz4"),
-      "com.github.jelmerk"        % "hnswlib-core"   % "1.2.1",
+      "com.github.jelmerk"        % "hnswlib-core"   % "1.2.3",
       "org.slf4j"                 % "jcl-over-slf4j" % "2.0.20", // librec uses commons-logging, which is JCL
-      "com.microsoft.onnxruntime" % "onnxruntime"    % "1.30.0",
+      "com.microsoft.onnxruntime" % "onnxruntime"    % "1.32.0",
       "ai.djl"                    % "api"            % djlVersion,
       "ai.djl.huggingface"        % "tokenizers"     % djlVersion,
       "co.fs2"                   %% "fs2-core"       % fs2Version,

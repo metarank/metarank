@@ -166,9 +166,9 @@ object LambdaMARTRanker extends Logging {
           LambdaMART(split.train, LightGBMBooster, Some(split.test), opts).fit(opts)
         case XGBoostConfig(it, lr, ndcg, depth, seed, sampling, debias, treeMethod) =>
           if (treeMethod == "exact" && split.train.desc.features.exists(_.isInstanceOf[Feature.CategoryFeature])) {
-            logger.warn(
-              "XGBoost treeMethod 'exact' does not support categorical features, " +
-                "index-encoded features will be split as plain numbers. Use 'hist' or 'approx' instead."
+            throw new IllegalArgumentException(
+              "XGBoost treeMethod 'exact' does not support categorical features, so it cannot be used " +
+                "with index-encoded features. Use treeMethod 'hist' or 'approx' instead."
             )
           }
           val opts = XGBoostOptions(

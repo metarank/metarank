@@ -15,8 +15,11 @@ object NoopRanker {
   case class NoopPredictor(name: String, config: NoopConfig) extends RankPredictor[NoopConfig, NoopModel] {
     override def load(bytes: Option[Array[Byte]]): IO[NoopModel] = IO.pure(NoopModel(name, config))
 
-    override def fit(data: fs2.Stream[IO, TrainValues]): IO[NoopModel] =
-      IO.pure(NoopModel(name, config))
+    type TrainData = Unit
+
+    override def prepare(data: fs2.Stream[IO, TrainValues]): IO[Unit] = IO.unit
+
+    override def train(data: Unit): IO[NoopModel] = IO.pure(NoopModel(name, config))
   }
 
   case class NoopModel(name: String, config: NoopConfig) extends RankModel {

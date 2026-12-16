@@ -18,7 +18,6 @@ import ai.metarank.model.Key.FeatureName
 import ai.metarank.model.TrainValues.ClickthroughValues
 import ai.metarank.util.{Logging, RankingEventFormat}
 import cats.data.NonEmptyList
-import cats.effect.std.Queue
 import cats.effect.IO
 import io.circe.{Decoder, Encoder}
 import io.circe.generic.semiauto.deriveEncoder
@@ -28,7 +27,6 @@ import io.github.metarank.ltrlib.model.{Dataset, DatasetDescriptor, Feature}
 import io.github.metarank.ltrlib.ranking.pairwise.LambdaMART
 import org.apache.commons.io.FileUtils
 import cats.implicits.*
-import fs2.Pipe
 
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream, DataInputStream, DataOutputStream}
 import scala.util.Random
@@ -95,18 +93,21 @@ object LambdaMARTRanker extends Logging {
 
   val BITSTREAM_VERSION = 3
 
+  // Feature vectors of the trainable clickthroughs, and a sample of ranking requests to warm the model up with
+  case class LambdaMARTTrainData(queries: List[QueryMetadata], warmup: List[RankingEvent])
+
   case class LambdaMARTPredictor(name: String, config: LambdaMARTConfig, desc: DatasetDescriptor)
       extends RankPredictor[LambdaMARTConfig, LambdaMARTModel]
       with Logging {
-    override def fit(data: fs2.Stream[IO, TrainValues]): IO[LambdaMARTModel] = for {
-      sampleSize           <- IO(config.warmup.map(_.sampledRequests).getOrElse(0))
-      warmupRequestsBuffer <- Queue.unbounded[IO, RankingEvent]
-      clickthroughs        <- loadDataset(data.through(sampleN(sampleSize, warmupRequestsBuffer)))
-      split                <- splitDataset(config.split, desc, clickthroughs)
-      _                    <- checkDatasetSize(split.train)
-      booster              <- IO(makeBooster(split))
-      warmupRequests       <- warmupRequestsBuffer.tryTakeN(None)
-      model                <- IO.pure(LambdaMARTModel(name, config, booster, warmupRequests))
+    type TrainData = LambdaMARTTrainData
+
+    override def prepare(data: fs2.Stream[IO, TrainValues]): IO[LambdaMARTTrainData] = loadDataset(data)
+
+    override def train(data: LambdaMARTTrainData): IO[LambdaMARTModel] = for {
+      split   <- splitDataset(config.split, desc, data.queries)
+      _       <- checkDatasetSize(split.train)
+      booster <- IO(makeBooster(split))
+      model   <- IO.pure(LambdaMARTModel(name, config, booster, data.warmup))
       _ <- config.eval.map {
         case metric @ NdcgMetric(cutoff) =>
           model
@@ -126,31 +127,26 @@ object LambdaMARTRanker extends Logging {
         s"$metric: source=${value.noopValue} reranked=${value.value} random=${value.randomValue} (took ${value.took})"
       )
 
-    private def sampleN(n: Int, dest: Queue[IO, RankingEvent]): Pipe[IO, TrainValues, TrainValues] = in =>
-      in.evalMap(event =>
-        for {
-          size <- dest.size
-          _ <- IO.whenA(size < n)(event match {
-            case ClickthroughValues(ct, _) =>
-              NonEmptyList.fromList(ct.items) match {
-                case None => IO.unit
-                case Some(itemsNel) =>
-                  dest.offer(
-                    RankingEvent(
-                      id = event.id,
-                      timestamp = ct.ts,
-                      user = ct.user,
-                      session = ct.session,
-                      fields = ct.rankingFields,
-                      items = itemsNel.map(item => RankItem(ItemId(item.value)))
-                    )
-                  )
-              }
-            case _ => IO.unit
-          })
-        } yield {
-          event
-        }
+    private def warmupRequest(ctv: ClickthroughValues): Option[RankingEvent] =
+      NonEmptyList
+        .fromList(ctv.ct.items)
+        .map(items =>
+          RankingEvent(
+            id = ctv.id,
+            timestamp = ctv.ct.ts,
+            user = ctv.ct.user,
+            session = ctv.ct.session,
+            fields = ctv.ct.rankingFields,
+            items = items.map(item => RankItem(ItemId(item.value)))
+          )
+        )
+
+    private def query(ctv: ClickthroughValues): QueryMetadata =
+      QueryMetadata(
+        query = ClickthroughQuery(ctv.values, ctv.ct.interactions, ctv, config.weights, desc),
+        ts = ctv.ct.ts,
+        user = ctv.ct.user,
+        fields = ctv.ct.rankingFields
       )
 
     def makeBooster(split: Split) = {
@@ -257,23 +253,21 @@ object LambdaMARTRanker extends Logging {
         split
       }
 
-    def loadDataset(data: fs2.Stream[IO, TrainValues]) = for {
-      clickthroughs <- data
+    // Expects data already filtered by config.selector: the selector may be a random sample,
+    // so it has to be evaluated once per clickthrough, and Train does that for every model type.
+    def loadDataset(data: fs2.Stream[IO, TrainValues]): IO[LambdaMARTTrainData] = for {
+      warmupSize <- IO(config.warmup.map(_.sampledRequests).getOrElse(0))
+      loaded <- data
         .collect { case c: ClickthroughValues => c }
-        .filter(ctv => config.selector.accept(ctv.ct))
-        .filter(_.ct.interactions.nonEmpty)
-        .filter(_.values.nonEmpty)
-        .map(ct =>
-          QueryMetadata(
-            query = ClickthroughQuery(ct.values, ct.ct.interactions, ct, config.weights, desc),
-            ts = ct.ct.ts,
-            user = ct.ct.user,
-            fields = ct.ct.rankingFields
-          )
-        )
         .compile
-        .toList
-
+        .fold(LambdaMARTTrainData(Nil, Nil))((acc, ctv) => {
+          val trainable = ctv.ct.interactions.nonEmpty && ctv.values.nonEmpty
+          LambdaMARTTrainData(
+            queries = if (trainable) query(ctv) :: acc.queries else acc.queries,
+            warmup = if (acc.warmup.sizeIs < warmupSize) warmupRequest(ctv).toList ::: acc.warmup else acc.warmup
+          )
+        })
+      clickthroughs = loaded.queries.reverse
       _ <- info(s"loaded ${clickthroughs.size} clickthroughs")
       _ <- IO.whenA(clickthroughs.isEmpty)(
         IO.raiseError(
@@ -289,7 +283,7 @@ object LambdaMARTRanker extends Logging {
         )
       )
     } yield {
-      clickthroughs
+      LambdaMARTTrainData(clickthroughs, loaded.warmup.reverse)
     }
   }
 

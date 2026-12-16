@@ -38,8 +38,8 @@ object Export extends Logging {
       case lm: LambdaMARTPredictor => IO.pure(lm)
       case _ => IO.raiseError(new Exception(s"don't know how to export dataset for model $modelName"))
     }
-    data    <- lmart.loadDataset(cts.getall())
-    dataset <- lmart.splitDataset(splitter, lmart.desc, data)
+    data    <- Train.prepare(lmart, cts.getall())
+    dataset <- lmart.splitDataset(splitter, lmart.desc, data.queries)
     _ <- lmart.config.backend match {
       case c: LightGBMConfig => exportLightgbm(out, dataset.train, dataset.test, c)
       case c: XGBoostConfig  => exportXgboost(out, dataset.train, dataset.test, c)

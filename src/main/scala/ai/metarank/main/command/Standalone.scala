@@ -44,9 +44,8 @@ object Standalone extends Logging {
       _ <- store.sync
       _ <- cts.flush()
       _ <- info(s"Imported ${result.events} events in ${result.tookMillis}ms, generated ${result.updates} updates")
-      _ <- mapping.models.toList.map { case (name, m) =>
-        Train.train(store, cts, m) *> info(s"model '$name' training finished")
-      }.sequence
+      _ <- Train.trainAll(store, cts, mapping.models.values.toList)
+      _ <- info(s"training finished for models: ${mapping.models.keys.mkString(", ")}")
     } yield {
       buffer
     }

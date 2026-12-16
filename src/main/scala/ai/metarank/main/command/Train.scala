@@ -8,7 +8,6 @@ import ai.metarank.main.CliArgs.TrainArgs
 import ai.metarank.ml.{Context, Model, Predictor}
 import ai.metarank.ml.rank.LambdaMARTRanker.{LambdaMARTModel, LambdaMARTPredictor}
 import ai.metarank.model.{TrainResult, TrainValues}
-import ai.metarank.model.TrainValues.ClickthroughValues
 import ai.metarank.model.TrainResult.FeatureStatus
 import ai.metarank.util.Logging
 import cats.effect.IO
@@ -52,16 +51,7 @@ object Train extends Logging {
               )
             case _ => IO.unit
           }
-          _ <- models.toList match {
-            // A single model needs no buffering, so keep streaming it straight into fit
-            case (_, pred) :: Nil => train(store, cts, pred).void
-            case many =>
-              for {
-                data <- cts.getall().filter(c => many.exists { case (_, pred) => usable(pred, c) }).compile.toVector
-                _    <- info(s"loaded ${data.size} train records, reused across ${many.size} models")
-                _    <- many.traverse { case (_, pred) => trainShared(store, data, pred) }.void
-              } yield {}
-          }
+          _ <- trainAll(store, cts, models.values.toList)
         } yield {
           logger.info("Training finished")
         }
@@ -69,36 +59,42 @@ object Train extends Logging {
     })
   }
 
-  def train(
-      store: Persistence,
-      cts: TrainStore,
-      predictor: Predictor[? <: ModelConfig, ?, ? <: Model[? <: Context]]
-  ): IO[TrainResult] =
-    fitAndStore(store, cts.getall(), predictor)
+  type AnyPredictor = Predictor[? <: ModelConfig, ?, ? <: Model[? <: Context]]
 
-  def trainShared(
-      store: Persistence,
-      data: Vector[TrainValues],
-      predictor: Predictor[? <: ModelConfig, ?, ? <: Model[? <: Context]]
-  ): IO[TrainResult] =
-    fitAndStore(store, fs2.Stream.emits(data).covary[IO], predictor)
+  // A predictor together with the train data it has prepared for itself
+  private class Prepared(val predictor: AnyPredictor)(val data: predictor.TrainData)
 
-  // LambdaMART skips clickthroughs without interactions or values, so buffering them only costs heap
-  private def usable(predictor: Predictor[? <: ModelConfig, ?, ? <: Model[? <: Context]], tv: TrainValues): Boolean =
-    (predictor, tv) match {
-      case (p: LambdaMARTPredictor, c: ClickthroughValues) =>
-        c.ct.interactions.nonEmpty && c.values.nonEmpty && p.config.selector.accept(c)
-      case (_: LambdaMARTPredictor, _) => false
-      case _                           => true
+  def train(store: Persistence, cts: TrainStore, predictor: AnyPredictor): IO[TrainResult] =
+    prepare(predictor, cts.getall()).flatMap(data => trainAndStore(store, new Prepared(predictor)(data)))
+
+  // Reads the train store once: every predictor prepares its own train data from the same pass.
+  // Training itself is sequential, as a booster already takes all the cores.
+  def trainAll(store: Persistence, cts: TrainStore, predictors: List[AnyPredictor]): IO[Map[String, TrainResult]] =
+    predictors match {
+      case Nil => IO.pure(Map.empty)
+      case _ =>
+        for {
+          prepared <- cts.getall().broadcastThrough(predictors.map(preparePipe)*).compile.toList
+          byName = prepared.map(p => p.predictor.name -> p).toMap
+          results <- predictors
+            .flatMap(p => byName.get(p.name))
+            .traverse(p => trainAndStore(store, p).map(result => p.predictor.name -> result))
+        } yield {
+          results.toMap
+        }
     }
 
-  private def fitAndStore(
-      store: Persistence,
-      data: fs2.Stream[IO, TrainValues],
-      predictor: Predictor[? <: ModelConfig, ?, ? <: Model[? <: Context]]
-  ): IO[TrainResult] = for {
-    model <- predictor.fit(data.filter(c => predictor.config.selector.accept(c)))
-    weights = (model, predictor) match {
+  // The selector is applied here, and only here: it may be a random sample, so each predictor
+  // has to see every clickthrough judged exactly once.
+  def prepare(predictor: AnyPredictor, data: fs2.Stream[IO, TrainValues]): IO[predictor.TrainData] =
+    predictor.prepare(data.filter(tv => predictor.config.selector.accept(tv)))
+
+  private def preparePipe(predictor: AnyPredictor): fs2.Pipe[IO, TrainValues, Prepared] =
+    in => fs2.Stream.eval(prepare(predictor, in).map(data => new Prepared(predictor)(data)))
+
+  private def trainAndStore(store: Persistence, prepared: Prepared): IO[TrainResult] = for {
+    model <- prepared.predictor.train(prepared.data)
+    weights = (model, prepared.predictor) match {
       case (m: LambdaMARTModel, p: LambdaMARTPredictor) =>
         m.weights(p.desc).map { case (name, w) => FeatureStatus(name, w) }
       case _ => Nil

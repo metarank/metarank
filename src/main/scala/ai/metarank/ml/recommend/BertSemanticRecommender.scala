@@ -20,7 +20,12 @@ object BertSemanticRecommender {
   case class BertSemanticPredictor(name: String, config: BertSemanticModelConfig)
       extends RecommendPredictor[BertSemanticModelConfig, EmbeddingSimilarityModel]
       with Logging {
-    override def fit(data: fs2.Stream[IO, TrainValues]): IO[EmbeddingSimilarityModel] = for {
+    type TrainData = List[ItemValues]
+
+    override def prepare(data: fs2.Stream[IO, TrainValues]): IO[List[ItemValues]] =
+      data.collect { case item: ItemValues => item }.compile.toList
+
+    override def train(items: List[ItemValues]): IO[EmbeddingSimilarityModel] = for {
       session <- config.encoder.model match {
         case Some(handle) =>
           OnnxSession.load(handle, config.encoder.dim, config.encoder.modelFile, config.encoder.tokenizerFile)
@@ -28,7 +33,6 @@ object BertSemanticRecommender {
       }
       encoder    <- IO { OnnxBiEncoder(session) }
       fieldSet   <- IO(config.itemFields.toSet)
-      items      <- data.collect { case item: ItemValues => item }.compile.toList
       _          <- info(s"Loaded ${items.size} items")
       embeddings <- embed(items, fieldSet, encoder)
       index      <- KnnIndex.write(embeddings, config.store)

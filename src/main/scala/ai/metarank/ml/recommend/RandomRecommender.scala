@@ -78,16 +78,17 @@ object RandomRecommender {
 
     }
 
-    override def fit(data: fs2.Stream[IO, TrainValues]): IO[RandomModel] = {
+    type TrainData = Set[ItemId]
+
+    override def prepare(data: fs2.Stream[IO, TrainValues]): IO[Set[ItemId]] =
       data
         .collect { case ct: ClickthroughValues => ct }
         .flatMap(ct => fs2.Stream(ct.ct.items*))
         .compile
         .fold(Set.empty[ItemId])((set, next) => set + next)
-        .flatTap(buffer => info(s"trained random recommender model: items=${buffer.size}"))
-        .map(set => RandomModel(name, set.toArray))
 
-    }
+    override def train(data: Set[ItemId]): IO[RandomModel] =
+      info(s"trained random recommender model: items=${data.size}").as(RandomModel(name, data.toArray))
   }
 
 }

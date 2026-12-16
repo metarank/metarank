@@ -17,8 +17,11 @@ object ShuffleRanker {
 
   case class ShufflePredictor(name: String, config: ShuffleConfig) extends RankPredictor[ShuffleConfig, ShuffleModel] {
     override def load(bytes: Option[Array[Byte]]): IO[ShuffleModel] = IO.pure(ShuffleModel(name, config))
-    override def fit(data: fs2.Stream[IO, TrainValues]): IO[ShuffleModel] =
-      IO.pure(ShuffleModel(name, config))
+    type TrainData = Unit
+
+    override def prepare(data: fs2.Stream[IO, TrainValues]): IO[Unit] = IO.unit
+
+    override def train(data: Unit): IO[ShuffleModel] = IO.pure(ShuffleModel(name, config))
   }
 
   case class ShuffleModel(name: String, config: ShuffleConfig) extends RankModel {

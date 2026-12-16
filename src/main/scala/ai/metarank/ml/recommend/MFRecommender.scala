@@ -23,18 +23,25 @@ object MFRecommender {
   case class MFPredictor(name: String, config: MFModelConfig, mf: MFRecImpl)
       extends RecommendPredictor[MFModelConfig, EmbeddingSimilarityModel]
       with Logging {
-    override def fit(data: fs2.Stream[IO, TrainValues]): IO[EmbeddingSimilarityModel] = {
-      Files[IO].tempFile.use(file =>
-        for {
-          _          <- info(s"writing training dataset to $file")
-          _          <- writeUIRT(data, file)
-          embeddings <- IO(mf.train(file))
-          index      <- KnnIndex.write(embeddings, config.store)
-        } yield {
-          EmbeddingSimilarityModel(name, index)
-        }
-      )
+    // A temp file with user-item-rating-timestamp rows, deleted once the model is trained
+    type TrainData = Path
+
+    override def prepare(data: fs2.Stream[IO, TrainValues]): IO[Path] = for {
+      file <- Files[IO].createTempFile
+      _    <- info(s"writing training dataset to $file")
+      _    <- writeUIRT(data, file).onError { case _ => Files[IO].deleteIfExists(file).void }
+    } yield {
+      file
     }
+
+    override def train(file: Path): IO[EmbeddingSimilarityModel] = {
+      for {
+        embeddings <- IO(mf.train(file))
+        index      <- KnnIndex.write(embeddings, config.store)
+      } yield {
+        EmbeddingSimilarityModel(name, index)
+      }
+    }.guarantee(Files[IO].deleteIfExists(file).void)
 
     override def load(bytes: Option[Array[Byte]]): IO[EmbeddingSimilarityModel] = bytes match {
       case Some(value) => KnnIndex.load(value, config.store).map(index => EmbeddingSimilarityModel(name, index))

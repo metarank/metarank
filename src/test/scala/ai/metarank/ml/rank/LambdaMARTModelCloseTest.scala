@@ -18,6 +18,7 @@ import org.scalatest.matchers.should.Matchers
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 import scala.util.Random
+import scala.util.control.NonFatal
 
 /** Regression for the native use-after-free: closing a LambdaMART model from another thread (Caffeine removal listener)
   * while a predict is running used to free the LightGBM booster mid-call and crash the JVM.
@@ -62,7 +63,7 @@ class LambdaMARTModelCloseTest extends AnyFlatSpec with Matchers {
               if (successes.get() == 10) warmedUp.countDown()
             } catch {
               case _: IllegalStateException => sawClosed.countDown(); running = false
-              case e: Throwable             => unexpected.set(Some(e)); running = false
+              case NonFatal(e)              => unexpected.set(Some(e)); running = false
             }
           }
         },

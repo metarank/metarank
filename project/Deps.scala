@@ -8,7 +8,7 @@ object Deps {
   lazy val circeYamlVersion  = "0.16.1"
 
   lazy val fs2Version        = "3.16.0"
-  lazy val luceneVersion     = "10.5.2"
+  lazy val luceneVersion     = "10.6.1"
   lazy val pulsarVersion     = "5.0.1"
   lazy val awsVersion        = "2.54.5"
   lazy val prometheusVersion = "1.10.0"

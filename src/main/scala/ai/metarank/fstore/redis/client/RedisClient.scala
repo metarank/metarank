@@ -10,9 +10,9 @@ import io.lettuce.core
 import io.lettuce.core.api.StatefulRedisConnection
 import io.lettuce.core.{
   ClientOptions,
+  CredentialsProvider,
   RedisCommandTimeoutException,
   RedisConnectionException,
-  RedisCredentialsProvider,
   RedisURI,
   ScanArgs,
   SetArgs,
@@ -25,7 +25,6 @@ import io.lettuce.core.{
 }
 import io.lettuce.core.api.async.RedisAsyncCommands
 import io.lettuce.core.codec.{ByteArrayCodec, RedisCodec, StringCodec}
-import reactor.core.publisher.Mono
 
 import java.io.FileInputStream
 import java.net.UnknownHostException
@@ -244,10 +243,7 @@ object RedisClient extends Logging {
         case None => logger.info("auth is not enabled")
         case Some(RedisCredentials(user, password)) =>
           logger.info(s"auth enabled: user=${user.map(_ => "xxxxxx")} password=xxxxxx")
-          uri.withAuthentication(new RedisCredentialsProvider {
-            override def resolveCredentials(): Mono[core.RedisCredentials] =
-              Mono.just(core.RedisCredentials.just(user.orNull, password))
-          })
+          uri.withAuthentication(CredentialsProvider.from(() => core.RedisCredentials.just(user.orNull, password)))
       }
       tls match {
         case Some(RedisTLS(true, ca, verify)) =>

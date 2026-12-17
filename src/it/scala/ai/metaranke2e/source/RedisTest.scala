@@ -28,6 +28,7 @@ class RedisTest extends AnyFlatSpec with Matchers {
             None,
             RedisTimeouts()
           )
+          .flatMap(client => IO(client.lettuce.close()))
           .unsafeRunSync()
       )
     result.isSuccess shouldBe true
@@ -53,6 +54,7 @@ class RedisTest extends AnyFlatSpec with Matchers {
             ),
             RedisTimeouts()
           )
+          .flatMap(client => IO(client.lettuce.close()))
           .unsafeRunSync()
       )
     result.isSuccess shouldBe true
@@ -78,6 +80,7 @@ class RedisTest extends AnyFlatSpec with Matchers {
             ),
             RedisTimeouts()
           )
+          .flatMap(client => IO(client.lettuce.close()))
           .unsafeRunSync()
       )
     result.isSuccess shouldBe true

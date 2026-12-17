@@ -14,7 +14,7 @@ services:
       - ./s3:/etc/localstack/init/ready.d
 
   redis:
-    image: 'redis:7.2.4'
+    image: 'redis:8.12.2'
     command: ['--requirepass', 'test', '--port', '16379']
     ports:
       - '16379:16379'

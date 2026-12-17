@@ -2,7 +2,7 @@ version: '2'
 
 services:
   redis:
-    image: 'redis:7.2.4'
+    image: 'redis:8.12.2'
     ports:
       - '6379:6379'
     command: ['--user', 'default', 'on','nopass','~*','&*','+@all','-client','+client|setinfo']

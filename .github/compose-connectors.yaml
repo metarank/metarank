@@ -44,7 +44,7 @@ services:
       - 'debug'
 
   kinesis:
-    image: ghcr.io/etspaceman/kinesis-mock:0.4.6
+    image: ghcr.io/etspaceman/kinesis-mock:0.6.2
     environment:
       - INITIALIZE_STREAMS=events:1
     ports:

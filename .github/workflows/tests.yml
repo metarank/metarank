@@ -59,6 +59,8 @@ jobs:
           ~/.ivy2
           ~/.cache
         key: ${{ runner.os }}-build-${{ hashFiles('build.sbt', 'api/build.sbt', 'ingest/build.sbt', 'core/build.sbt', 'project/Deps.scala') }}
+        restore-keys: |
+          ${{ runner.os }}-build-
 
     - name: Set up JDK
       uses: actions/setup-java@v6

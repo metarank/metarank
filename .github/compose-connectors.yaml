@@ -76,6 +76,6 @@ services:
     command: bin/pulsar standalone --wipe-data
 
   qdrant:
-    image: qdrant/qdrant:v1.0.3
+    image: qdrant/qdrant:v1.20.4
     ports:
       - 6333:6333

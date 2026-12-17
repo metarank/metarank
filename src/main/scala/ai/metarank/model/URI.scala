@@ -31,7 +31,7 @@ object URI {
       Try(io.lettuce.core.RedisURI.create(string)) match {
         case Failure(exception) => Left(exception)
         case Success(value) =>
-          val creds = value.getCredentialsProvider.resolveCredentials().block()
+          val creds = value.getCredentialsProviderAsync.resolveCredentialsAsync().toCompletableFuture.get()
           Right(
             RedisURI(
               host = value.getHost,

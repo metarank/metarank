@@ -117,6 +117,7 @@ lazy val root = (project in file("."))
     dockerUpdateLatest              := true,
     dockerAliases += dockerAlias.value.withTag(Some("snapshot")),
     dockerBuildxPlatforms := Seq("linux/amd64", "linux/arm64"),
+    dockerExposedPorts    := Seq(8080),
     Docker / mappings := Seq(
       assembly.value                                                                             -> "app/metarank.jar",
       fileConverter.value.toVirtualFile((baseDirectory.value / "deploy" / "metarank.sh").toPath) -> "metarank.sh"
@@ -136,6 +137,7 @@ lazy val root = (project in file("."))
       Cmd("COPY", "metarank.sh", "/metarank.sh"),
       Cmd("COPY", "app/metarank.jar", "/app/metarank.jar"),
       Cmd("RUN", "chmod +x /metarank.sh"),
+      Cmd("EXPOSE", "8080"),
       ExecCmd("ENTRYPOINT", "/metarank.sh"),
       ExecCmd("CMD", "--help")
     ),

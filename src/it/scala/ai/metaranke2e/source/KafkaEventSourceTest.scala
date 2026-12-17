@@ -33,7 +33,7 @@ class KafkaEventSourceTest extends AnyFlatSpec with Matchers with Logging {
     val props = new Properties()
     props.setProperty(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9092")
     val admin = Admin.create(props)
-    admin.createTopics(Collections.singleton(new NewTopic(topic, 1, 1.toShort)))
+    admin.createTopics(Collections.singleton(new NewTopic(topic, 1, 1.toShort))).all().get()
     logger.info(s"Topic $topic created")
     val producer = new KafkaProducer[String, String](props, serializer, serializer)
     val record   = new ProducerRecord[String, String](topic, null, event.asJson.noSpaces)

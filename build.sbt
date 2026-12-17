@@ -81,7 +81,7 @@ lazy val root = (project in file("."))
       "io.lettuce"         % "lettuce-core"                              % "7.9.0.RELEASE",
       "com.google.guava"   % "guava"                                     % "33.8.0-jre",
       "commons-io"         % "commons-io"                                % "2.22.0",
-      "io.sentry"          % "sentry-logback"                            % "8.68.0",
+      "io.sentry"          % "sentry-logback"                            % "8.69.0",
       "com.fasterxml.util" % "java-merge-sort"                           % "1.1.0",
       "io.prometheus"      % "prometheus-metrics-core"                   % prometheusVersion,
       "io.prometheus"      % "prometheus-metrics-instrumentation-jvm"    % prometheusVersion,

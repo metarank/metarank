@@ -85,8 +85,11 @@ class TrainTest extends AnyFlatSpec with Matchers {
     results.keySet shouldBe Set("xgboost", "noop", "xgboost1", "random")
     results("xgboost").features.size shouldBe 2
     results("xgboost1").features.size shouldBe 1
-    val random = store.models.get(ModelName("random"), RandomPredictor("random", RandomConfig())).unsafeRunSync()
-    random.map(_.items.length) shouldBe Some(1000)
+    val random = store.models
+      .get(ModelName("random"), RandomPredictor("random", RandomConfig()))
+      .use(value => IO.pure(value.map(_.items.length)))
+      .unsafeRunSync()
+    random shouldBe Some(1000)
   }
 
   def train(name: String) = {

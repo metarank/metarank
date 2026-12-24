@@ -10,7 +10,7 @@ import ai.metarank.ml.Model.RecommendModel
 import ai.metarank.ml.Predictor.{RankPredictor, RecommendPredictor}
 import ai.metarank.ml.recommend.RecommendRequest
 import ai.metarank.util.Logging
-import cats.effect.IO
+import cats.effect.{IO, Resource}
 
 case class Recommender(mapping: FeatureMapping, store: Persistence) extends Logging {
   def recommend(request: RecommendRequest, modelName: String): IO[RankResponse] = for {
@@ -30,8 +30,7 @@ case class Recommender(mapping: FeatureMapping, store: Persistence) extends Logg
       case None => IO.raiseError(ModelError(s"model $modelName is not configured"))
     }
 
-    model  <- loadModel(predictor, modelName)
-    scores <- model.predict(request)
+    scores <- loadModel(predictor, modelName).use(_.predict(request))
     total  <- IO(System.currentTimeMillis() - start)
     _      <- info(s"response: items=${scores.items.toList.map(_.item.value)} total=${total}ms")
   } yield {
@@ -42,12 +41,12 @@ case class Recommender(mapping: FeatureMapping, store: Persistence) extends Logg
     )
   }
 
-  def loadModel(pred: RecommendPredictor[? <: ModelConfig, ? <: RecommendModel], name: String): IO[RecommendModel] = {
+  private def loadModel(
+      pred: RecommendPredictor[? <: ModelConfig, ? <: RecommendModel],
+      name: String
+  ): Resource[IO, RecommendModel] =
     store.models.get(ModelName(name), pred).flatMap {
-      case Some(s: RecommendModel) => IO.pure(s)
-      case None                    => IO.raiseError(ModelError(s"model scorer $name is not yet trained"))
+      case Some(s) => Resource.pure(s)
+      case None    => Resource.eval(IO.raiseError(ModelError(s"model scorer $name is not yet trained")))
     }
-
-  }
-
 }

@@ -6,6 +6,7 @@ import ai.metarank.ml.rank.LambdaMARTRanker.{LambdaMARTConfig, LambdaMARTModel, 
 import ai.metarank.model.Key.FeatureName
 import better.files.Resource
 import cats.data.NonEmptyList
+import cats.effect.IO
 import cats.effect.unsafe.implicits.global
 import io.github.metarank.ltrlib.booster.LightGBMBooster
 import io.github.metarank.ltrlib.model.DatasetDescriptor
@@ -31,7 +32,7 @@ trait ModelStoreSuite extends AnyFlatSpec with Matchers {
 
   it should "put-get" in {
     store.put(model).unsafeRunSync()
-    val read = store.get(ModelName("lgbm"), predictor).unsafeRunSync()
-    read.map(_.conf) shouldBe Some(model.conf)
+    val read = store.get(ModelName("lgbm"), predictor).use(read => IO.pure(read.map(_.conf))).unsafeRunSync()
+    read shouldBe Some(model.conf)
   }
 }

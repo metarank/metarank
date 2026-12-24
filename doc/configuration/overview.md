@@ -226,6 +226,42 @@ api:
   host: "0.0.0.0"
 ```
 
+The optional `api.maxConnections` sets the number of open HTTP connections per instance, including idle
+keep-alive connections. It uses the HTTP server's default of 1024 when omitted. Set a higher value when
+clients maintain more connections and the process has enough file descriptors.
+
+You can bound ranking work per Metarank instance with the optional `api.rank` settings.
+
+```yaml
+api:
+  rank:
+    maxConcurrent: 32
+    timeout: 900ms
+    itemFieldCache:
+      fields: [item.author_id, item.content_category_l1_ids, item.content_category_l2_ids]
+      maxEntries: 20000
+      ttl: 5s
+```
+
+With this configuration, `/rank` returns HTTP 503 immediately when the instance has no available ranking slot.
+It returns HTTP 504 when ranking exceeds its deadline. The ranking slot remains occupied until local work stops.
+Redis commands already sent can still complete on the server. `api.timeout` controls the HTTP server's idle timeout.
+
+The optional cache stores successful reads of the listed `interacted_with` item fields on each Metarank
+instance. Entries expire after the configured TTL and writes can take up to that TTL to be observed by a
+reader. Choose a TTL appropriate for these fields. Visitor history and missing values always use the state
+store. Ranking also reuses fetched item fields between its two feature reads. Training reads keep their existing feature lookup behavior.
+
+Configure Kubernetes liveness to use `GET /live` and readiness to use `GET /health`. The latter checks the
+state store with a one-second deadline. The corporate Metarank Helm chart 0.0.7 hardcodes `/health` for
+both probes. Update the chart's Deployment template to enable `/live` when deploying an image that serves it.
+
+The metrics endpoint exposes `metarank_rank_rejections_total`, `metarank_rank_feature_keys_total`,
+`metarank_rank_feature_batch_overlap_total`, `metarank_rank_redis_payload_bytes_total`, and
+`metarank_rank_redis_batch_duration_seconds`. Payload size excludes RESP framing. The Lettuce duration
+covers waiting for the Redis response. The decode duration covers decoding feature values in Metarank.
+Detailed request, item-score, and Kendall diagnostics are available at DEBUG.
+
 ## Data sources
 
 The optional "input" section describes the source of the data, and by default expects you to submit all

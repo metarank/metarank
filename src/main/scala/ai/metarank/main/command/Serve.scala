@@ -75,9 +75,9 @@ object Serve extends Logging {
     given logging: LoggerFactory[IO] = Slf4jFactory.create[IO]
     for {
 
-      health     <- IO.pure(HealthApi(store).routes)
-      ranker     <- IO.pure(Ranker(mapping, store))
-      rank       <- IO.pure(RankApi(ranker).routes)
+      health     <- IO.pure(HealthApi(IO.defer(store.healthcheck())).routes)
+      ranker     <- IO(Ranker.withItemFieldCache(mapping, store, conf.rank.flatMap(_.itemFieldCache)))
+      rank       <- RankApi.create(ranker, conf.rank).map(_.routes)
       _          <- maybeWarmup(mapping, store, ranker).compile.drain
       feedback   <- IO.pure(FeedbackApi(store, mapping, buffer).routes)
       train      <- IO.pure(TrainApi(mapping, store, cts).routes)
@@ -108,14 +108,15 @@ object Serve extends Logging {
         new Exception(s"cannot parse port '${conf.port.value}'")
       )
 
-      api <- IO(
-        EmberServerBuilder
+      api <- IO {
+        val builder = EmberServerBuilder
           .default[IO]
           .withHost(host)
           .withPort(port)
           .withHttpApp(httpApp)
           .withIdleTimeout(conf.timeout)
-      )
+        conf.maxConnections.fold(builder)(builder.withMaxConnections)
+      }
       _ <- info(Logo.raw)
       _ <- info("Starting API...")
       _ <- api.build.use(_ => IO.never).guarantee(flushBuffer(store, mapping, buffer))
@@ -134,13 +135,17 @@ object Serve extends Logging {
       case false => Stream.eval(info(s"API warmup disabled for model ${lmart.name}"))
       case true =>
         for {
-          model        <- Stream.eval(store.models.get(ModelName(lmart.name), lmart)).flatMap(x => Stream.fromOption(x))
-          warmupConfig <- Stream.fromOption(lmart.config.warmup)
+          requests <- Stream
+            .eval(store.models.get(ModelName(lmart.name), lmart).use { model =>
+              IO.pure(model.map(_.warmupRequests))
+            })
+            .flatMap(x => Stream.fromOption(x))
+          warmupConfig  <- Stream.fromOption(lmart.config.warmup)
           timeThreshold <- Stream.eval(IO(Timestamp.now.plus(warmupConfig.duration)))
           _ <- Stream
-            .eval(info(s"warmup of model ${model.name}: config=$warmupConfig requests=${model.warmupRequests.size}"))
+            .eval(info(s"warmup of model ${lmart.name}: config=$warmupConfig requests=${requests.size}"))
           request <- Stream
-            .emits[IO, RankingEvent](model.warmupRequests)
+            .emits[IO, RankingEvent](requests)
             .repeat
             .through(PrintProgress.tap(Some(store), "warmup requests"))
             .takeWhile(_ => Timestamp.now.isBefore(timeThreshold))

@@ -12,7 +12,18 @@ import ai.metarank.model.FeatureValue.{BoundedListValue, ScalarValue}
 import ai.metarank.model.Field.{StringField, StringListField}
 import ai.metarank.model.FieldName.EventType
 import ai.metarank.model.MValue.VectorValue
-import ai.metarank.model.{Event, FeatureSchema, FeatureValue, Field, FieldName, Key, MValue, ScopeType, Write}
+import ai.metarank.model.{
+  Event,
+  FeatureKey,
+  FeatureSchema,
+  FeatureValue,
+  Field,
+  FieldName,
+  Key,
+  MValue,
+  ScopeType,
+  Write
+}
 import ai.metarank.model.Identifier.*
 import ai.metarank.model.Key.FeatureName
 import ai.metarank.model.Scalar.{SString, SStringList}
@@ -23,12 +34,13 @@ import ai.metarank.util.Logging
 import cats.effect.IO
 import io.circe.{Decoder, Encoder}
 import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
-import shapeless3.typeable.syntax.typeable.*
 
 import scala.concurrent.duration.*
 import scala.concurrent.duration.FiniteDuration
 
-case class InteractedWithFeature(schema: InteractedWithSchema) extends ItemFeature with Logging {
+case class InteractedWithFeature(schema: InteractedWithSchema, sharedFields: Map[String, ScalarConfig] = Map.empty)
+    extends ItemFeature
+    with Logging {
   override val dim: VectorDim = VectorDim(schema.field.size)
 
   // stores last interactions of customer
@@ -41,7 +53,7 @@ case class InteractedWithFeature(schema: InteractedWithSchema) extends ItemFeatu
     ttl = schema.ttl.getOrElse(90.days)
   )
 
-  val fields = schema.field
+  private val ownFields = schema.field
     .map(field =>
       field.field -> ScalarConfig(
         scope = ItemScopeType,
@@ -51,7 +63,12 @@ case class InteractedWithFeature(schema: InteractedWithSchema) extends ItemFeatu
       )
     )
     .toMap
-  override val states: List[FeatureConfig] = List(interactions) ++ fields.values.toList
+  private val writtenFields = ownFields.filterNot { case (field, _) => sharedFields.contains(field) }
+  private val fields = ownFields.map { case (field, config) =>
+    field -> sharedFields.getOrElse(field, config)
+  }
+  private val scoringFields                = fields.valuesIterator.map(_.name).toArray
+  override val states: List[FeatureConfig] = List(interactions) ++ writtenFields.values.toList
 
   override def writes(event: Event, store: Persistence): IO[Iterable[Write]] =
     event match {
@@ -59,7 +76,7 @@ case class InteractedWithFeature(schema: InteractedWithSchema) extends ItemFeatu
         IO {
           for {
             field         <- item.fields
-            scalarFeature <- fields.get(field.name)
+            scalarFeature <- writtenFields.get(field.name)
             stringValues = field match {
               case Field.StringField(_, value)     => List(value)
               case Field.StringListField(_, value) => value
@@ -84,19 +101,24 @@ case class InteractedWithFeature(schema: InteractedWithSchema) extends ItemFeatu
       case _ => IO.pure(Nil)
     }
 
-  override def valueKeys(event: Event.RankingEvent): Iterable[Key] = {
-    // list of items user interacted with
-    val visitorItems = makeVisitorKey(event.user, event.session).toList
-
-    // fields of items in the ranking event
-    val itemFields = for {
-      (_, fieldFeature) <- fields
-      item              <- event.items.toList
-    } yield {
-      Key(ItemScope(item.id), fieldFeature.name)
-    }
-    visitorItems ++ itemFields.toList
+  private[metarank] def itemFieldNames = fields.iterator.map { case (field, config) =>
+    FieldName(FieldName.EventType.Item, field) -> config.name
   }
+
+  override def valueKeys(event: Event.RankingEvent): Iterable[Key] = {
+    lazy val candidates = event.items.toList.map(item => ItemScope(item.id))
+    firstBatchKeys(event, candidates, _ => true).toList
+  }
+
+  private[metarank] def firstBatchKeys(
+      event: Event.RankingEvent,
+      candidates: => List[ItemScope],
+      includeItemField: FeatureName => Boolean
+  ): Iterator[Key] =
+    makeVisitorKey(event.user, event.session).iterator ++
+      fields.valuesIterator.map(_.name).filter(includeItemField).flatMap { field =>
+        candidates.iterator.map(scope => Key(scope, field))
+      }
 
   override def valueKeys2(event: Event.RankingEvent, features: Map[Key, FeatureValue]): Iterable[Key] = for {
     visitorKey      <- makeVisitorKey(event.user, event.session).toSeq
@@ -119,35 +141,40 @@ case class InteractedWithFeature(schema: InteractedWithSchema) extends ItemFeatu
   override def value(request: Event.RankingEvent, features: Map[Key, FeatureValue], id: RankItem): MValue = ???
 
   override def values(request: Event.RankingEvent, features: Map[Key, FeatureValue], mode: ValueMode): List[MValue] = {
-    val visitorFields = (for {
-      visitorProfileKey         <- makeVisitorKey(request.user, request.session).toList
-      interactedItemsValue      <- features.get(visitorProfileKey).toList
-      interactedList            <- interactedItemsValue.cast[BoundedListValue].toList
-      (fieldName, fieldFeature) <- fields
-    } yield {
-      val visitorFieldInteractedValues = interactedList.values
-        .map(_.value)
-        .collect { case SString(value) => ItemId(value) }
-        .flatMap(item => features.get(Key(ItemScope(item), fieldFeature.name)))
-        .collect { case ScalarValue(_, _, SStringList(values), _) => values }
-        .flatten
-      fieldName -> visitorFieldInteractedValues.groupMapReduce(identity)(_ => 1)(_ + _)
-    }).toMap
+    val history = makeVisitorKey(request.user, request.session).flatMap(features.get) match {
+      case Some(BoundedListValue(_, _, values, _)) =>
+        values.collect { case BoundedListValue.TimeValue(_, SString(id)) => ItemScope(ItemId(id)) }
+      case _ => Nil
+    }
 
-    for {
-      item <- request.items.toList.map(_.id)
-    } yield {
-      val intersection = for {
-        (fieldName, fieldScalarFeature) <- fields
-      } yield {
-        val visitorFieldValue = visitorFields.getOrElse(fieldName, Map.empty)
-        val itemFeature = features
-          .get(Key(ItemScope(item), fieldScalarFeature.name))
-          .collect { case ScalarValue(_, _, SStringList(values), _) => values }
-          .getOrElse(List.empty[String])
-        itemFeature.foldLeft(0.0)((cnt, fieldValue) => cnt + visitorFieldValue.getOrElse(fieldValue, 0))
+    def fieldValues(scope: ItemScope, field: FeatureName): List[String] =
+      features.get(Key(scope, field)) match {
+        case Some(ScalarValue(_, _, SStringList(values), _)) => values
+        case _                                               => Nil
       }
-      VectorValue(schema.name, intersection.toArray, dim)
+
+    val visitorFields = scoringFields.map { field =>
+      history.flatMap(scope => fieldValues(scope, field)).groupMapReduce(identity)(_ => 1)(_ + _)
+    }
+
+    request.items.toList.map { item =>
+      val scope        = ItemScope(item.id)
+      val intersection = new Array[Double](scoringFields.length)
+      var index        = 0
+      while (index < scoringFields.length) {
+        val counts = visitorFields(index)
+        if (counts.nonEmpty) {
+          var score  = 0.0
+          var values = fieldValues(scope, scoringFields(index))
+          while (values.nonEmpty) {
+            score += counts.getOrElse(values.head, 0)
+            values = values.tail
+          }
+          intersection(index) = score
+        }
+        index += 1
+      }
+      VectorValue(schema.name, intersection, dim)
     }
   }
 
@@ -155,6 +182,27 @@ case class InteractedWithFeature(schema: InteractedWithSchema) extends ItemFeatu
 
 object InteractedWithFeature {
   import ai.metarank.util.DurationJson.given
+
+  def shareItemFields(features: List[BaseFeature]): List[BaseFeature] = {
+    def fieldPolicy(field: String, config: ScalarConfig) = (field, config.ttl, config.refresh)
+
+    val keyCounts  = features.flatMap(_.states).groupMapReduce(c => FeatureKey(c.scope, c.name))(_ => 1)(_ + _)
+    val itemFields = features.collect { case feature: InteractedWithFeature => feature.ownFields.toList }.flatten
+    val sources = itemFields.groupMap { case (field, config) => fieldPolicy(field, config) }(_._2).collect {
+      case (policy, configs) if configs.forall(c => keyCounts.get(FeatureKey(c.scope, c.name)).contains(1)) =>
+        policy -> configs.head
+    }
+
+    features.map {
+      case feature: InteractedWithFeature =>
+        val shared = feature.ownFields.flatMap { case (field, config) =>
+          sources.get(fieldPolicy(field, config)).filterNot(_ == config).map(field -> _)
+        }
+        feature.copy(sharedFields = shared)
+      case feature => feature
+    }
+  }
+
   case class InteractedWithSchema(
       name: FeatureName,
       interaction: String,

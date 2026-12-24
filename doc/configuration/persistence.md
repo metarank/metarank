@@ -69,7 +69,67 @@ state:
     models: 3
 ```
 
-Redis persistence is sensitive to network latencies (as it needs to perform a couple of round-trips on each event), 
+### Read replicas for ranking
+
+Set `state.host` to the writable primary and `state.rankReadHost` to the DNS name
+of a Kubernetes headless Service for the KeyDB group.
+
+```yaml
+state:
+  type: redis
+  host: keydb-primary
+  port: 6379
+  rankReadHost: keydb-headless
+```
+
+Keep the port, authentication and TLS settings the same across the group. With full
+TLS verification, the replica certificates must cover the service name. The Redis user
+needs permission to run `INFO replication`.
+
+Metarank discovers the backend addresses from DNS and periodically refreshes the pool.
+Each ready replica gets one read connection per Metarank instance. Ranking requests
+rotate over those connections and use the same connection for both feature batches.
+Metarank skips the primary in the discovered group and uses the configured primary if
+no eligible replica is available. If a selected replica disconnects or explicitly
+rejects reads because it is loading or disconnected from the primary, Metarank
+retries the feature load once on the primary.
+
+State writes, reads used by event processing and training, and the model store
+use the primary endpoint.
+Replication is asynchronous. A successful write can become visible in ranking after
+a delay. Configure `replica-serve-stale-data no` to reject replica reads while its
+primary link is down. Omit `rankReadHost` to keep all feature reads on the primary.
+
+### Item value layout
+
+Metarank groups materialized item-scoped scalars, including category ID lists, under
+`vi1/item=<id>` in the values database.
+Each read batch fetches one key per distinct item together with the other requested values.
+Only requested, unexpired fields are returned. The whole record travels over the network even
+when a model requests a subset. User history, counters, raw feature state and models are unchanged.
+
+The packed layout uses Zstandard when compression reduces the size of an eligible record.
+Metarank also reads uncompressed records under the same keys. All readers sharing the values
+database must support Zstandard records.
+
+Metarank builds the record in the application. An update containing every item scalar in the
+schema uses a single `SET` with an expiration. Each field keeps its own deadline. The record
+expires with the last field. Keep application clocks in sync.
+
+Partial events and split import batches use a dedicated connection to `WATCH` the affected
+packed keys and read them with one `MGET`. Metarank preserves the remaining live fields and
+writes the merged records in a `MULTI`/`EXEC` transaction. An empty record is deleted with
+`DEL`. A conflicting change retries the batch for up to five attempts. This extra read happens
+only on partial writes. Route all updates for an item to one writable node, including the
+transaction connection. Concurrent updates on different active masters can lose fields.
+
+When upgrading from a deployment that stores item scalars under separate keys, populate the
+packed records from complete item events. Coordinate the switch across all readers and writers
+and catch up on updates before serving traffic. Readers look up item scalars using the packed keys.
+
+### Redis performance
+
+Redis persistence is sensitive to network latencies (as it needs to perform a couple of round-trips on each event),
 hence Metarank leverages a couple of Redis performance optimization strategies:
 * [Pipelining](https://redis.io/docs/manual/pipelining/): all write operations are batched together and sent all at once
 * [Client-side caching](https://redis.io/docs/manual/client-side-caching/): read cache for hot keys with server-assisted 

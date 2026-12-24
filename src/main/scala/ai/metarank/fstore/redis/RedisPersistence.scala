@@ -1,17 +1,18 @@
 package ai.metarank.fstore.redis
 
+import ai.metarank.config.Hostname
 import ai.metarank.config.StateStoreConfig.{RedisCredentials, RedisTLS, RedisTimeouts}
 import ai.metarank.config.StateStoreConfig.RedisStateConfig.{CacheConfig, DBConfig, PipelineConfig}
 import ai.metarank.fstore.Persistence
-import ai.metarank.fstore.Persistence.{ModelName, ModelStore}
+import ai.metarank.fstore.Persistence.{KVStore, ModelName}
 import ai.metarank.fstore.cache.CachedModelStore
 import ai.metarank.fstore.codec.StoreFormat
-import ai.metarank.fstore.memory.MemModelStore
 import ai.metarank.fstore.redis.client.RedisClient
 import ai.metarank.model.{FeatureKey, FeatureValue, Key, Schema}
 import ai.metarank.util.Logging
 import cats.effect.IO
 import cats.effect.kernel.Resource
+import cats.syntax.traverse.*
 import com.github.blemale.scaffeine.Scaffeine
 import io.lettuce.core.TrackingArgs
 import io.lettuce.core.api.push.{PushListener, PushMessage}
@@ -27,7 +28,8 @@ case class RedisPersistence(
     valuesClient: RedisClient,
 //    rankingsClient: RedisClient,
     cache: CacheConfig,
-    format: StoreFormat
+    format: StoreFormat,
+    rankReaders: Option[RedisRankReaders] = None
 ) extends Persistence
     with Logging {
   import RedisPersistence.*
@@ -55,7 +57,7 @@ case class RedisPersistence(
     def invalidate(keyType: String, keyString: String) = keyType match {
       case Prefix.STATE  => Key.fromString(keyString).foreach(stateCache.invalidate)
       case Prefix.VALUES => // no caching
-      case Prefix.MODELS => modelCache.invalidate(ModelName(keyString))
+      case Prefix.MODELS => models.invalidate(ModelName(keyString))
       case Prefix.CT     => // no caching
       case _             => logger.warn(s"cannot handle invalidation of key=${keyString}")
     }
@@ -68,8 +70,6 @@ case class RedisPersistence(
     .softValues()
     .expireAfterAccess(cache.ttl)
     .build[Key, AnyRef]()
-
-  lazy val modelCache = CachedModelStore.createCache(ticker)
 
   override lazy val lists: Map[FeatureKey, RedisBoundedListFeature] = schema.lists.map { case (name, conf) =>
     name -> RedisBoundedListFeature(conf, stateClient, Prefix.STATE, format)
@@ -98,13 +98,13 @@ case class RedisPersistence(
     name -> RedisMapFeature(conf, stateClient, Prefix.STATE, format)
   }
 
-  override lazy val models: ModelStore = CachedModelStore(
-    fast = MemModelStore(modelCache),
-    slow = RedisModelStore(modelClient, Prefix.MODELS)(using format.modelName, format.model)
-  )
+  override lazy val models: CachedModelStore =
+    CachedModelStore(RedisModelStore(modelClient, Prefix.MODELS)(using format.modelName, format.model))
 
-  override lazy val values: RedisKVStore[Key, FeatureValue] =
-    RedisKVStore[Key, FeatureValue](valuesClient, Prefix.VALUES, _.expire)(using format.key, format.featureValue)
+  override lazy val values: RedisKVStore[Key, FeatureValue] = new RedisFeatureValues(valuesClient, format, schema)
+
+  override def withRankingValues[A](read: KVStore[Key, FeatureValue] => IO[A]): IO[A] =
+    rankReaders.fold(super.withRankingValues(read))(_.read(values)(read))
 
 //  override lazy val cts: Persistence.ClickthroughStore = RedisClickthroughStore(rankingsClient, Prefix.CT, format)
 
@@ -132,6 +132,7 @@ object RedisPersistence extends Logging {
     val MODELS = "m"
     val CT     = "c"
   }
+
   def create(
       schema: Schema,
       host: String,
@@ -142,12 +143,23 @@ object RedisPersistence extends Logging {
       format: StoreFormat,
       auth: Option[RedisCredentials],
       tls: Option[RedisTLS],
-      timeout: RedisTimeouts
+      timeout: RedisTimeouts,
+      rankReadHost: Option[Hostname] = None
   ): Resource[IO, RedisPersistence] = for {
     state  <- RedisClient.create(host, port, db.state, pipeline, auth, tls, timeout)
-    models <- RedisClient.create(host, port, db.models, pipeline.copy(enabled = false), auth, tls, timeout)
+    models <- RedisClient.create(host, port, db.models, pipeline.copy(enabled = false, maxSize = 1), auth, tls, timeout)
     values <- RedisClient.create(host, port, db.values, pipeline, auth, tls, timeout)
-    _      <- Resource.eval(IO.whenA(cache.maxSize == 0)(info("Client-side caching disabled")))
+    rankReaders <- rankReadHost.traverse { service =>
+      RedisRankReaders.create(
+        service.value,
+        address =>
+          RedisClient.createReadConnection(service.value, address, port, db.values, auth, tls, timeout).map { conn =>
+            val reader = values.copy(reader = conn.async(), readerConn = conn)
+            new RedisFeatureValues(reader, format, schema)
+          }
+      )
+    }
+    _ <- Resource.eval(IO.whenA(cache.maxSize == 0)(info("Client-side caching disabled")))
     _ <- Resource.eval(
       IO.whenA((cache.maxSize > 0) && !cache.clientTracking)(
         warn("Client-side caching enabled - CLIENT TRACKING disabled")
@@ -183,8 +195,9 @@ object RedisPersistence extends Logging {
         ).void
       )
     )
-  } yield {
-    RedisPersistence(schema, state, models, values, cache, format)
-  }
+    persistence <- Resource.make(
+      IO(RedisPersistence(schema, state, models, values, cache, format, rankReaders))
+    )(store => IO(store.models.invalidateAll()))
+  } yield persistence
 
 }

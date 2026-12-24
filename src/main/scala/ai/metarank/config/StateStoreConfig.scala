@@ -26,7 +26,8 @@ object StateStoreConfig extends Logging {
       format: StoreFormat = BinaryStoreFormat,
       auth: Option[RedisCredentials] = None,
       tls: Option[RedisTLS] = None,
-      timeout: RedisTimeouts = RedisTimeouts()
+      timeout: RedisTimeouts = RedisTimeouts(),
+      rankReadHost: Option[Hostname] = None
   ) extends StateStoreConfig
 
   object RedisStateConfig {
@@ -165,15 +166,16 @@ object StateStoreConfig extends Logging {
 
   given redisConfigDecoder: Decoder[RedisStateConfig] = Decoder.instance(c =>
     for {
-      host    <- c.downField("host").as[Hostname]
-      port    <- c.downField("port").as[Port]
-      db      <- c.downField("db").as[Option[DBConfig]]
-      cache   <- c.downField("cache").as[Option[CacheConfig]]
-      pipe    <- c.downField("pipeline").as[Option[PipelineConfig]]
-      format  <- c.downField("format").as[Option[StoreFormat]]
-      auth    <- c.downField("auth").as[Option[RedisCredentials]]
-      tls     <- c.downField("tls").as[Option[RedisTLS]]
-      timeout <- c.downField("timeout").as[Option[RedisTimeouts]]
+      host         <- c.downField("host").as[Hostname]
+      port         <- c.downField("port").as[Port]
+      db           <- c.downField("db").as[Option[DBConfig]]
+      cache        <- c.downField("cache").as[Option[CacheConfig]]
+      pipe         <- c.downField("pipeline").as[Option[PipelineConfig]]
+      format       <- c.downField("format").as[Option[StoreFormat]]
+      auth         <- c.downField("auth").as[Option[RedisCredentials]]
+      tls          <- c.downField("tls").as[Option[RedisTLS]]
+      timeout      <- c.downField("timeout").as[Option[RedisTimeouts]]
+      rankReadHost <- c.downField("rankReadHost").as[Option[Hostname]]
     } yield {
       RedisStateConfig(
         host = host,
@@ -184,7 +186,8 @@ object StateStoreConfig extends Logging {
         format = format.getOrElse(BinaryStoreFormat),
         auth = auth,
         tls = tls,
-        timeout = timeout.getOrElse(RedisTimeouts())
+        timeout = timeout.getOrElse(RedisTimeouts()),
+        rankReadHost = rankReadHost
       )
     }
   )

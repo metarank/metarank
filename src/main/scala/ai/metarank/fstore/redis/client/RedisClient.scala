@@ -4,6 +4,7 @@ import ai.metarank.config.StateStoreConfig.{RedisCredentials, RedisTLS, RedisTim
 import ai.metarank.config.StateStoreConfig.RedisStateConfig.PipelineConfig
 import ai.metarank.fstore.redis.client.RedisClient.ScanCursor
 import ai.metarank.util.Logging
+import ai.metarank.util.analytics.Metrics
 import cats.effect.{IO, Ref}
 import cats.effect.kernel.Resource
 import io.lettuce.core
@@ -25,9 +26,10 @@ import io.lettuce.core.{
 }
 import io.lettuce.core.api.async.RedisAsyncCommands
 import io.lettuce.core.codec.{ByteArrayCodec, RedisCodec, StringCodec}
+import io.lettuce.core.resource.{ClientResources, DefaultClientResources, SocketAddressResolver}
 
 import java.io.FileInputStream
-import java.net.UnknownHostException
+import java.net.{InetAddress, UnknownHostException}
 import java.security.KeyStore
 import java.security.cert.{CertificateFactory, X509Certificate}
 import java.util.concurrent.CompletableFuture
@@ -54,10 +56,11 @@ case class RedisClient(
   def get(key: String): IO[Option[Array[Byte]]] =
     IO.fromCompletableFuture(IO(reader.get(key).toCompletableFuture)).map(Option.apply)
 
-  def mget(keys: List[String]): IO[Map[String, Array[Byte]]] = keys match {
+  def mget(keys: List[String], rankBatch: Option[String] = None): IO[Map[String, Array[Byte]]] = keys match {
     case Nil => IO.pure(Map.empty)
     case _ =>
-      IO.fromCompletableFuture(IO(reader.mget(keys*).toCompletableFuture))
+      Metrics
+        .timeRankRedis(rankBatch, "lettuce")(IO.fromCompletableFuture(IO(reader.mget(keys*).toCompletableFuture)))
         .map(_.asScala.toList.flatMap(kv => kv.optional().toScala.map(v => kv.getKey -> v)).toMap)
   }
 
@@ -73,6 +76,16 @@ case class RedisClient(
     ).map(sc => ScanCursor(sc.getKeys.asScala.toList, sc.getCursor))
 
   // writes
+
+  // Lettuce snapshots options when opening a connection. A reconnect would lose WATCH
+  // and could let a transaction commit a stale read on a different connection.
+  private[redis] def openTransactionConnection(): StatefulRedisConnection[String, Array[Byte]] = lettuce.synchronized {
+    val options = lettuce.getOptions
+    try {
+      lettuce.setOptions(options.mutate().autoReconnect(false).build())
+      lettuce.connect(RedisCodec.of(StringCodec.UTF8, ByteArrayCodec.INSTANCE))
+    } finally lettuce.setOptions(options)
+  }
 
   def mset(values: Map[String, Array[Byte]]): IO[Unit] = {
     if (values.nonEmpty) {
@@ -153,6 +166,39 @@ case class RedisClient(
 
 object RedisClient extends Logging {
   case class ScanCursor(keys: List[String], cursor: String)
+
+  private[redis] def createReadConnection(
+      host: String,
+      address: InetAddress,
+      port: Int,
+      db: Int,
+      auth: Option[RedisCredentials],
+      tls: Option[RedisTLS],
+      timeout: RedisTimeouts
+  ): Resource[IO, StatefulRedisConnection[String, Array[Byte]]] = for {
+    resources <- Resource.make(IO {
+      DefaultClientResources
+        .builder()
+        .socketAddressResolver(SocketAddressResolver.create(_ => Array(address)))
+        .build()
+    })(resources => IO.blocking(resources.shutdown().sync()).void)
+    lettuce <- Resource.make(createLettuceClient(host, port, db, tls, auth, timeout, Some(resources)))(lettuce =>
+      IO.fromCompletableFuture(IO(lettuce.shutdownAsync())).void
+    )
+    _ <- Resource.eval(
+      IO(
+        lettuce.setOptions(
+          lettuce.getOptions
+            .mutate()
+            .disconnectedBehavior(ClientOptions.DisconnectedBehavior.REJECT_COMMANDS)
+            .build()
+        )
+      )
+    )
+    conn <- Resource.eval(IO.interruptible {
+      lettuce.connect(RedisCodec.of(StringCodec.UTF8, ByteArrayCodec.INSTANCE))
+    })
+  } yield conn
   def create(
       host: String,
       port: Int,
@@ -229,7 +275,8 @@ object RedisClient extends Logging {
       db: Int,
       tls: Option[RedisTLS],
       auth: Option[RedisCredentials],
-      timeouts: RedisTimeouts
+      timeouts: RedisTimeouts,
+      resources: Option[ClientResources] = None
   ): IO[io.lettuce.core.RedisClient] =
     IO {
       val commandTimeout = java.time.Duration.ofNanos(timeouts.command.toNanos)
@@ -293,7 +340,11 @@ object RedisClient extends Logging {
           }
         case _ => logger.info("TLS disabled")
       }
-      val client = io.lettuce.core.RedisClient.create(uri.build())
+      val redisUri = uri.build()
+      val client = resources match {
+        case Some(shared) => LettuceClient.create(shared, redisUri)
+        case None         => LettuceClient.create(redisUri)
+      }
       client.setOptions(clientOptions.build())
       client
     }

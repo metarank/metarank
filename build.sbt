@@ -123,12 +123,12 @@ lazy val root = (project in file("."))
       fileConverter.value.toVirtualFile((baseDirectory.value / "deploy" / "metarank.sh").toPath) -> "metarank.sh"
     ),
     dockerCommands := Seq(
-      Cmd("FROM", "ubuntu:jammy-20240227"),
+      Cmd("FROM", "ubuntu:resolute-20261123"),
       Cmd(
         "RUN",
         List(
           "apt-get update",
-          "apt-get install -y --no-install-recommends openjdk-21-jdk-headless htop procps curl inetutils-ping libgomp1 locales",
+          "apt-get install -y --no-install-recommends openjdk-25-jdk-headless htop procps curl inetutils-ping libgomp1 locales",
           "sed -i '/en_US.UTF-8/s/^# //g' /etc/locale.gen && locale-gen",
           "rm -rf /var/lib/apt/lists/*"
         ).mkString(" && ")

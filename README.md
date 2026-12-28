@@ -22,7 +22,7 @@
 If you just want to get started, try:
 * the [quickstart](https://docs.metarank.ai/introduction/quickstart) tutorial of implementing Learning-to-Rank on top of your search engine.
 * a [semantic search guide](TODO) of building an LLM-based neural search.
-* a [collaborative filtering recommendations guide](TODO) to create a "you may also like" widget as seen on many e-commerce stores.
+* a [collaborative filtering recommendations guide](doc/guide/recommendations/cf.md) to create a "you may also like" widget as seen on many e-commerce stores.
 
 ## Why Metarank?
 
@@ -62,9 +62,9 @@ Meetups and conference talks:
 ## Main features
 
 * Semantic neural search: [TODO]
-* Recommendations: [trending](doc/configuration/recommendations/trending.md) and [similar-items](configuration/recommendations/similar.md) (MF ALS).
+* Recommendations: [trending](doc/configuration/recommendations/trending.md) and [similar-items](doc/configuration/recommendations/similar.md) (MF ALS).
 * Personalization: [secondary reranking](doc/quickstart/quickstart.md) (LambdaMART)
-* AutoML: [automatic feature generation](doc/howto/autofeature.md) and [model re-training](howto/model-retraining.md)
+* AutoML: [automatic feature generation](doc/howto/autofeature.md) and [model re-training](doc/howto/model-retraining.md)
 * A/B testing: [multiple model serving](doc/configuration/overview.md#models)
 
 ## Demo

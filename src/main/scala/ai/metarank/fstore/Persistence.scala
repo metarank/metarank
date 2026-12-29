@@ -37,6 +37,7 @@ trait Persistence {
   def maps: Map[FeatureKey, MapFeature]
 
   def values: KVStore[Key, FeatureValue]
+  def withRankingValues[A](read: KVStore[Key, FeatureValue] => IO[A]): IO[A] = IO.defer(read(values))
   def models: ModelStore
   def healthcheck(): IO[Unit]
   def sync: IO[Unit]
@@ -91,12 +92,34 @@ object Persistence extends Logging {
   trait KVStore[K, V] {
     def put(values: Map[K, V]): IO[Unit]
     def get(keys: List[K]): IO[Map[K, V]]
-    def get(key: K): IO[Option[V]] = get(List(key)).map(_.get(key))
+    def getForRanking(keys: List[K], batch: String): IO[Map[K, V]] = get(keys)
+    def get(key: K): IO[Option[V]]                                 = get(List(key)).map(_.get(key))
   }
 
   trait ModelStore {
+
+    /** Transfers ownership of a newly trained model to the store. */
     def put(value: Model[?]): IO[Unit]
-    def get[C <: ModelConfig, T <: Context, M <: Model[T]](key: ModelName, pred: Predictor[C, T, M]): IO[Option[M]]
+    def get[C <: ModelConfig, T <: Context, M <: Model[T]](
+        key: ModelName,
+        pred: Predictor[C, T, M]
+    ): Resource[IO, Option[M]]
+  }
+
+  trait ModelSource extends ModelStore {
+
+    /** Persists a model that remains owned by the caller. */
+    def save(value: Model[?]): IO[Unit]
+    def load[C <: ModelConfig, T <: Context, M <: Model[T]](key: ModelName, pred: Predictor[C, T, M]): IO[Option[M]]
+
+    final override def put(value: Model[?]): IO[Unit] =
+      IO.defer(save(value)).guarantee(IO.blocking(value.close()))
+
+    override def get[C <: ModelConfig, T <: Context, M <: Model[T]](
+        key: ModelName,
+        pred: Predictor[C, T, M]
+    ): Resource[IO, Option[M]] =
+      Resource.make(load(key, pred))(_.fold(IO.unit)(model => IO.blocking(model.close())))
   }
 
   object KVStore {
@@ -108,8 +131,20 @@ object Persistence extends Logging {
 
   def fromConfig(schema: Schema, conf: StateStoreConfig, imp: ImportCacheConfig): Resource[IO, Persistence] =
     conf match {
-      case StateStoreConfig.RedisStateConfig(host, port, db, cache, pipeline, fmt, auth, tls, timeout) =>
-        RedisPersistence.create(schema, host.value, port.value, db, cache, pipeline, fmt, auth, tls, timeout)
+      case r: StateStoreConfig.RedisStateConfig =>
+        RedisPersistence.create(
+          schema,
+          r.host.value,
+          r.port.value,
+          r.db,
+          r.cache,
+          r.pipeline,
+          r.format,
+          r.auth,
+          r.tls,
+          r.timeout,
+          r.rankReadHost
+        )
       case f: FileStateConfig =>
         FilePersistence.create(f, schema, imp)
       case StateStoreConfig.MemoryStateConfig() =>

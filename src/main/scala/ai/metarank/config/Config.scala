@@ -78,9 +78,9 @@ object Config extends Logging {
 
   def logConfig(conf: Config): IO[Unit] = IO {
     val stateType = conf.state match {
-      case RedisStateConfig(host, port, db, cache, pipeline, _, _, _, _) => s"redis://${host.value}:${port.value}"
-      case MemoryStateConfig()                                           => "memory"
-      case StateStoreConfig.FileStateConfig(path, format, backend)       => s"file://$path"
+      case r: RedisStateConfig                                     => s"redis://${r.host.value}:${r.port.value}"
+      case MemoryStateConfig()                                     => "memory"
+      case StateStoreConfig.FileStateConfig(path, format, backend) => s"file://$path"
     }
     val features = conf.features.map(_.name.value).mkString("[", ",", "]")
     val models   = conf.models.keys.mkString("[", ",", "]")

@@ -162,8 +162,8 @@ object TrainConfig {
 
   def fromState(conf: StateStoreConfig) = conf match {
     case StateStoreConfig.FileStateConfig(path, format, backend) => FileTrainConfig(path, format)
-    case StateStoreConfig.RedisStateConfig(host, port, db, cache, pipeline, format, auth, tls, timeout) =>
-      RedisTrainConfig(host, port, db.rankings, cache, pipeline, format, auth, tls, timeout)
+    case r: StateStoreConfig.RedisStateConfig =>
+      RedisTrainConfig(r.host, r.port, r.db.rankings, r.cache, r.pipeline, r.format, r.auth, r.tls, r.timeout)
     case StateStoreConfig.MemoryStateConfig() =>
       MemoryTrainConfig()
   }

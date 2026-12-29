@@ -7,9 +7,11 @@ import ai.metarank.fstore.transfer.StateSink
 import ai.metarank.fstore.transfer.StateSink.TransferResult
 import ai.metarank.model.{FeatureValue, Key}
 import ai.metarank.util.Logging
+import ai.metarank.util.analytics.Metrics
 import cats.effect.IO
 import cats.implicits.*
 import scala.concurrent.duration.*
+import java.nio.charset.StandardCharsets.UTF_8
 
 case class RedisKVStore[K, V](client: RedisClient, prefix: String, valueTTL: V => FiniteDuration)(implicit
     kc: KCodec[K],
@@ -17,13 +19,39 @@ case class RedisKVStore[K, V](client: RedisClient, prefix: String, valueTTL: V =
 ) extends KVStore[K, V]
     with Logging {
 
-  override def get(keys: List[K]): IO[Map[K, V]] = for {
-    response <- client.mget(keys.map(k => kc.encode(prefix, k)))
-    decoded  <- response.toList.map { case (k, v) => decodeTuple(k, v) }.sequence
-    _        <- IO(debug(s"requested ${keys.size} keys: records=${decoded.size}"))
-  } yield {
-    decoded.toMap
+  override def get(keys: List[K]): IO[Map[K, V]] = read(keys, None)
+
+  override def getForRanking(keys: List[K], batch: String): IO[Map[K, V]] = read(keys, Some(batch))
+
+  protected def read(keys: List[K], batch: Option[String]): IO[Map[K, V]] = {
+    for {
+      encoded  <- IO(keys.map(k => kc.encode(prefix, k)))
+      response <- fetch(encoded, batch)
+      decoded <- Metrics.timeRankRedis(batch, "decode")(
+        IO.defer(response.toList.traverse { case (k, v) => decodeTuple(k, v) }.map(_.toMap))
+      )
+      _ <- IO.whenA(logger.isDebugEnabled)(IO(logger.debug(s"requested ${keys.size} keys: records=${decoded.size}")))
+    } yield decoded
   }
+
+  protected def fetch(encoded: List[String], batch: Option[String]): IO[Map[String, Array[Byte]]] =
+    for {
+      _ <- IO {
+        batch.foreach { label =>
+          Metrics.rankFeatureKeys.labelValues(label, "redis").inc(encoded.size.toDouble)
+          val bytes = encoded.iterator.map { key =>
+            if (key.chars().allMatch(_ < 128)) key.length.toLong else key.getBytes(UTF_8).length.toLong
+          }.sum
+          Metrics.rankRedisPayload.labelValues(label, "request").inc(bytes.toDouble)
+        }
+      }
+      response <- client.mget(encoded, batch)
+      _ <- IO(batch.foreach { label =>
+        Metrics.rankRedisPayload
+          .labelValues(label, "response")
+          .inc(response.valuesIterator.map(_.length.toLong).sum.toDouble)
+      })
+    } yield response
 
   def decodeTuple(key: String, value: Array[Byte]): IO[(K, V)] = for {
     decodedKey   <- IO.fromEither(kc.decode(key))

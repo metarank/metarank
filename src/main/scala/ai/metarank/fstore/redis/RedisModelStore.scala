@@ -1,7 +1,7 @@
 package ai.metarank.fstore.redis
 
 import ai.metarank.config.ModelConfig
-import ai.metarank.fstore.Persistence.{ModelName, ModelStore}
+import ai.metarank.fstore.Persistence.{ModelName, ModelSource}
 import ai.metarank.fstore.codec.{KCodec, VCodec}
 import ai.metarank.fstore.redis.client.RedisClient
 import ai.metarank.ml.{Context, Model, Predictor}
@@ -10,9 +10,9 @@ import cats.effect.IO
 import scala.concurrent.duration.*
 
 case class RedisModelStore(client: RedisClient, prefix: String)(using kc: KCodec[ModelName], vc: VCodec[Array[Byte]])
-    extends ModelStore
+    extends ModelSource
     with Logging {
-  override def put(value: Model[?]): IO[Unit] = for {
+  override def save(value: Model[?]): IO[Unit] = for {
     bytesOption <- IO(value.save())
     _           <- info(s"serialized model ${value.name}, size=${bytesOption.map(_.length)}")
     _ <- bytesOption match {
@@ -21,7 +21,7 @@ case class RedisModelStore(client: RedisClient, prefix: String)(using kc: KCodec
     }
   } yield {}
 
-  override def get[C <: ModelConfig, T <: Context, M <: Model[T]](
+  override def load[C <: ModelConfig, T <: Context, M <: Model[T]](
       key: ModelName,
       pred: Predictor[C, T, M]
   ): IO[Option[M]] = for {

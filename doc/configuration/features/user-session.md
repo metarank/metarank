@@ -79,6 +79,14 @@ For this example, Metarank will track all color field values for all items visit
   scope: user
 ```
 
+When several `interacted_with` features read the same item field and have matching `ttl` and `refresh`, Metarank reuses the existing key of the first matching feature in configuration order. Each feature keeps its own visitor history and model input. In `/rank/<model>?explain=true` responses, `state.item` shows the shared key under the first feature's name.
+
+Groups containing a key already used by another state entry keep their existing storage.
+
+When upgrading an existing deployment, confirm that the shared keys already contain current item metadata, or replay the affected item events after upgrading. Upgrade readers and writers that share the same state together, or use a separate state store. During a mixed rollout, older readers can receive stale metadata from their individual keys.
+
+If you remove or reorder the first features, or roll back to a version with individual keys, replay item events to populate the keys that the resulting configuration reads. Visitor histories can be retained.
+
 ## Referer
 
 For user/ranking/interaction events it's possible to parse a HTTP Referer field and extract the source medium.

@@ -37,7 +37,7 @@ class ConfigEnvSubstTest extends AnyFlatSpec with Matchers {
     val envs   = Map("METARANK_REDIS_USER" -> "alice", "METARANK_REDIS_PASSWORD" -> "secret")
     val result = ConfigEnvSubst(conf, envs).unsafeRunSync()
     result.state should matchPattern {
-      case RedisStateConfig(_, _, _, _, _, _, Some(RedisCredentials(Some("alice"), "secret")), _, _) =>
+      case state: RedisStateConfig if state.auth.contains(RedisCredentials(Some("alice"), "secret")) =>
     }
     result.train should matchPattern {
       case RedisTrainConfig(_, _, _, _, _, _, Some(RedisCredentials(Some("alice"), "secret")), _, _, _) =>

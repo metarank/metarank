@@ -1,7 +1,7 @@
 package ai.metarank.fstore.redis
 
 import ai.metarank.config.StateStoreConfig.RedisStateConfig.{CacheConfig, PipelineConfig}
-import ai.metarank.flow.FeatureValueFlow
+import ai.metarank.flow.{FeatureValueFlow, FeatureValueSink}
 import ai.metarank.fstore.codec.StoreFormat.JsonStoreFormat
 import ai.metarank.model.Field.NumberField
 import ai.metarank.model.FeatureValue.ScalarValue
@@ -22,6 +22,23 @@ class RedisFeatureValueFlowPipelineTest extends AnyFlatSpec with Matchers with R
   // a write batch smaller than maxSize stays in the pipeline buffer, so computeValue
   // sees it only through the syncState barrier
   override def pipeline = PipelineConfig(128, 10.minutes)
+
+  it should "make a packed item available through the event sink before the scheduled flush" in {
+    val mapping = TestFeatureMapping()
+    val store   = RedisPersistence(mapping.schema, client, client, client, cache, JsonStoreFormat)
+    val event   = TestItemEvent("packed").copy(fields = List(NumberField("price", 10)))
+    val key     = Key(ItemScope(event.item), FeatureName("price"))
+    Stream
+      .emit(event)
+      .through(FeatureValueFlow(mapping, store).process)
+      .through(FeatureValueSink(store).write)
+      .compile
+      .drain
+      .unsafeRunSync()
+    store.values.getForRanking(List(key), "initial").unsafeRunSync() shouldBe Map(
+      key -> ScalarValue(key, event.timestamp, SDouble(10.0), 90.days)
+    )
+  }
 
   it should "compute values for writes still buffered in the pipeline" in {
     val mapping = TestFeatureMapping()

@@ -20,6 +20,27 @@ class StateStoreConfigTest extends AnyFlatSpec with Matchers {
     conf shouldBe Right(RedisStateConfig(Hostname("localhost"), Port(1234)))
   }
 
+  it should "accept Redis configs that still contain the former itemValues option" in {
+    val yaml = "type: redis\nhost: localhost\nport: 6379\nitemValues: packed-zstd"
+    parse(yaml).flatMap(_.as[StateStoreConfig]) shouldBe Right(RedisStateConfig(Hostname("localhost"), Port(6379)))
+  }
+
+  it should "decode a DNS name for rank reads and keep the training store on the primary" in {
+    val yaml =
+      "type: redis\nhost: keydb-primary\nport: 6379\nrankReadHost: keydb-headless"
+    val conf = parse(yaml).flatMap(_.as[RedisStateConfig])
+    conf shouldBe Right(
+      RedisStateConfig(
+        Hostname("keydb-primary"),
+        Port(6379),
+        rankReadHost = Some(Hostname("keydb-headless"))
+      )
+    )
+    conf.map(TrainConfig.fromState) shouldBe Right(
+      TrainConfig.fromState(RedisStateConfig(Hostname("keydb-primary"), Port(6379)))
+    )
+  }
+
   it should "decode redis with cache and dboptions" in {
     val yaml =
       s"""

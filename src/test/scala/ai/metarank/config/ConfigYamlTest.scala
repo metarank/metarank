@@ -18,6 +18,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import java.nio.charset.StandardCharsets
+import scala.concurrent.duration.*
 
 class ConfigYamlTest extends AnyFlatSpec with Matchers {
 
@@ -43,6 +44,32 @@ class ConfigYamlTest extends AnyFlatSpec with Matchers {
         input = None
       )
     )
+  }
+
+  it should "enable explicit ranking limits and cache only named item fields" in {
+    val yaml = """rank:
+                 |  maxConcurrent: 32
+                 |  timeout: 900ms
+                 |  itemFieldCache:
+                 |    fields: [item.author_id, item.content_category_l1_ids]
+                 |    maxEntries: 20000
+                 |    ttl: 5s
+                 |""".stripMargin
+    val config = parse(yaml).flatMap(_.as[ApiConfig])
+    val cache = ApiConfig.ItemFieldCacheConfig(
+      Set(FieldName(Item, "author_id"), FieldName(Item, "content_category_l1_ids")),
+      20000,
+      5.seconds
+    )
+    config.map(_.rank) shouldBe Right(Some(ApiConfig.RankConfig(32, 900.millis, Some(cache))))
+    parse(yaml.replace("maxConcurrent: 32", "maxConcurrent: 0")).flatMap(_.as[ApiConfig]).isLeft shouldBe true
+    parse(yaml.replace("item.author_id", "user.author_id")).flatMap(_.as[ApiConfig]).isLeft shouldBe true
+  }
+
+  it should "allow a positive HTTP connection limit independently of rank settings" in {
+    parse("maxConnections: 4096").flatMap(_.as[ApiConfig]) shouldBe Right(ApiConfig(maxConnections = Some(4096)))
+    parse("{}").flatMap(_.as[ApiConfig]).map(_.maxConnections) shouldBe Right(None)
+    parse("maxConnections: 0").flatMap(_.as[ApiConfig]).isLeft shouldBe true
   }
 
   it should "parse ranklens config" in {

@@ -11,6 +11,8 @@ class DurationJsonTest extends AnyFlatSpec with Matchers {
     import DurationJson.given
     import scala.concurrent.duration.*
     parse("1d").flatMap(_.as[FiniteDuration]) shouldBe Right(1.day)
+    parse("900ms").flatMap(_.as[FiniteDuration]).isLeft shouldBe true
+    parse("900ms").flatMap(_.as[FiniteDuration](using DurationJson.durationWithMillis)) shouldBe Right(900.millis)
     parse("1s").flatMap(_.as[FiniteDuration]) shouldBe Right(1.second)
     parse("1m").flatMap(_.as[FiniteDuration]) shouldBe Right(1.minute)
     parse("1h").flatMap(_.as[FiniteDuration]) shouldBe Right(1.hour)

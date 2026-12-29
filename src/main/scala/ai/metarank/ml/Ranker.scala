@@ -1,6 +1,9 @@
 package ai.metarank.ml
 
 import ai.metarank.FeatureMapping
+import ai.metarank.config.ApiConfig.ItemFieldCacheConfig
+import ai.metarank.feature.InteractedWithFeature
+import ai.metarank.fstore.FeatureValueLoader.ItemFieldCache
 import ai.metarank.flow.ClickthroughQuery
 import ai.metarank.fstore.{FeatureValueLoader, Persistence}
 import ai.metarank.fstore.Persistence.ModelName
@@ -12,16 +15,20 @@ import ai.metarank.ml.Model.RankModel
 import ai.metarank.ml.Predictor.{RankPredictor, RecommendPredictor}
 import ai.metarank.model.{FeatureValue, ItemValue, Key}
 import ai.metarank.ml.Ranker.QueryValues
-import ai.metarank.ml.rank.LambdaMARTRanker.{LambdaMARTModel, LambdaMARTPredictor}
+import ai.metarank.ml.rank.LambdaMARTRanker.LambdaMARTPredictor
 import ai.metarank.ml.rank.NoopRanker.{NoopModel, NoopPredictor}
 import ai.metarank.ml.rank.QueryRequest
 import ai.metarank.ml.rank.ShuffleRanker.{ShuffleModel, ShufflePredictor}
 import ai.metarank.model.Key.FeatureName
+import ai.metarank.model.ScopeType.ItemScopeType
 import ai.metarank.util.{KendallCorrelation, Logging}
-import cats.effect.IO
+import cats.effect.{IO, Resource}
 import io.github.metarank.ltrlib.model.{DatasetDescriptor, Query}
 
-case class Ranker(mapping: FeatureMapping, store: Persistence) extends Logging {
+case class Ranker(mapping: FeatureMapping, store: Persistence, itemFieldCache: Option[ItemFieldCache] = None)
+    extends Logging {
+  private val reusableItemFields = Ranker.interactedWithItemFields(mapping).map(_._2).toSet
+
   def rerank(request: RankingEvent, modelName: String, explain: Boolean, silent: Boolean): IO[RankResponse] =
     for {
       start <- IO { System.currentTimeMillis() }
@@ -39,14 +46,18 @@ case class Ranker(mapping: FeatureMapping, store: Persistence) extends Logging {
           )
         case None => IO.raiseError(ModelError(s"model $modelName is not configured"))
       }
-      model <- loadModel(predictor, modelName)
-      queryValues <- predictor match {
-        case LambdaMARTPredictor(name, config, desc) =>
-          makeQuery(request, desc, config.features.toList.toSet, silent = silent)
-        case _ => makeQuery(request, DatasetDescriptor(Map.empty, Nil, 0), Set.empty, silent = silent)
+      prediction <- loadModel(predictor, modelName).use { model =>
+        for {
+          query <- predictor match {
+            case LambdaMARTPredictor(_, config, desc) =>
+              makeQuery(request, desc, config.features.toList.toSet, silent = silent)
+            case _ => makeQuery(request, DatasetDescriptor(Map.empty, Nil, 0), Set.empty, silent = silent)
+          }
+          stateTook <- IO(System.currentTimeMillis())
+          scores    <- model.predict(QueryRequest(request, query.query))
+        } yield (query, stateTook, scores)
       }
-      stateTook <- IO { System.currentTimeMillis() }
-      scores    <- model.predict(QueryRequest(request, queryValues.query))
+      (queryValues, stateTook, scores) = prediction
       result <- explain match {
         case true =>
           IO {
@@ -64,12 +75,13 @@ case class Ranker(mapping: FeatureMapping, store: Persistence) extends Logging {
           }
       }
       _ <- IO.whenA(!silent)(IO {
-        val items   = result.map(is => s"${is.item.value}=${String.format("%.2f", is.score)}").toList.mkString(",")
-        val total   = System.currentTimeMillis() - start
-        val kendall = KendallCorrelation(request.items.map(_.id).toList, result.map(_.item).toList)
-        logger.info(
-          s"response: krr=$kendall user=${request.user.getOrElse("")} items=$items state=${stateTook - start}ms, total=${total}ms"
-        )
+        val total = System.currentTimeMillis() - start
+        logger.info(s"rank model=$modelName candidates=${result.size} state=${stateTook - start}ms, total=${total}ms")
+        if (logger.isDebugEnabled) {
+          val items   = result.iterator.map(is => s"${is.item.value}=${String.format("%.2f", is.score)}").mkString(",")
+          val kendall = KendallCorrelation(request.items.map(_.id).toList, result.map(_.item).toList)
+          logger.debug(s"response: krr=$kendall user=${request.user.getOrElse("")} items=$items")
+        }
       })
 
     } yield {
@@ -80,29 +92,53 @@ case class Ranker(mapping: FeatureMapping, store: Persistence) extends Logging {
       )
     }
 
-  def loadModel(pred: Predictor[?, ?, ?], name: String): IO[RankModel] = pred match {
+  private def loadModel(pred: Predictor[?, ?, ?], name: String): Resource[IO, RankModel] = pred match {
     case lm: LambdaMARTPredictor =>
       store.models.get(ModelName(name), lm).flatMap {
-        case Some(s: LambdaMARTModel) => IO.pure(s)
-        case None                     => IO.raiseError(ModelError(s"model scorer $name is not yet trained"))
+        case Some(s) => Resource.pure(s)
+        case None    => Resource.eval(IO.raiseError(ModelError(s"model scorer $name is not yet trained")))
       }
-    case p: NoopPredictor    => IO.pure(NoopModel(pred.name, p.config))
-    case p: ShufflePredictor => IO.pure(ShuffleModel(p.name, p.config))
-    case other               => IO.raiseError(ModelError(s"model type $other not supported"))
+    case p: NoopPredictor    => Resource.pure(NoopModel(pred.name, p.config))
+    case p: ShufflePredictor => Resource.pure(ShuffleModel(pred.name, p.config))
+    case other               => Resource.eval(IO.raiseError(ModelError(s"model type $other not supported")))
   }
 
   def makeQuery(request: RankingEvent, ds: DatasetDescriptor, modelFeatures: Set[FeatureName], silent: Boolean) = for {
-    state <- FeatureValueLoader.fromStateBackend(mapping, request, store.values, modelFeatures)
+    state <- store.withRankingValues(values =>
+      FeatureValueLoader.forRanking(mapping, request, values, modelFeatures, reusableItemFields, itemFieldCache)
+    )
     itemFeatureValues <- IO.fromEither(
       ItemValue.fromState(request, state, mapping, ValueMode.OnlineInference, modelFeatures)
     )
     query <- IO { ClickthroughQuery(itemFeatureValues, request.id.value, ds) }
-    _     <- IO.whenA(!silent)(info(s"generated query ${query.group} size=${query.columns}x${query.rows}"))
+    _ <- IO.whenA(!silent && logger.isDebugEnabled)(
+      debug(s"generated query ${query.group} size=${query.columns}x${query.rows}")
+    )
   } yield {
     QueryValues(query, itemFeatureValues, state)
   }
 }
 
 object Ranker {
+  def withItemFieldCache(mapping: FeatureMapping, store: Persistence, config: Option[ItemFieldCacheConfig]): Ranker = {
+    val cache = config.map { value =>
+      val configured = interactedWithItemFields(mapping).filter { case (field, _) => value.fields.contains(field) }
+      new ItemFieldCache(configured.map(_._2).toSet, value.maxEntries, value.ttl)
+    }
+    Ranker(mapping, store, cache)
+  }
+
+  private def interactedWithItemFields(mapping: FeatureMapping) = {
+    val itemWriters = mapping.features.iterator
+      .flatMap(_.states)
+      .filter(_.scope == ItemScopeType)
+      .toList
+      .groupMapReduce(_.name)(_ => 1)(_ + _)
+    mapping.features.iterator
+      .collect { case feature: InteractedWithFeature => feature }
+      .flatMap(_.itemFieldNames)
+      .filter { case (_, name) => itemWriters.get(name).contains(1) }
+  }
+
   case class QueryValues(query: Query, values: List[ItemValue], state: Map[Key, FeatureValue])
 }

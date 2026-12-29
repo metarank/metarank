@@ -39,8 +39,9 @@ object FeatureMapping extends Logging {
       models: Map[String, ModelConfig]
   ): IO[FeatureMapping] = {
     for {
-      features <- schema.map(s => s.create()).sequence
+      created <- schema.map(s => s.create()).sequence
     } yield {
+      val features      = InteractedWithFeature.shareItemFields(created)
       val featurySchema = Schema(features.flatMap(_.states))
       val m: List[(String, Predictor[? <: ModelConfig, ? <: Context, ? <: Model[? <: Context]])] = models.toList.map {
         case (name, conf: LambdaMARTConfig) =>

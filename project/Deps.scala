@@ -12,5 +12,5 @@ object Deps {
   lazy val pulsarVersion     = "5.0.2"
   lazy val awsVersion        = "2.61.2"
   lazy val prometheusVersion = "1.10.0"
-  lazy val djlVersion        = "0.41.0"
+  lazy val djlVersion        = "0.42.0"
 }

@@ -41,7 +41,7 @@ lazy val root = (project in file("."))
       "21"
     ),
     libraryDependencies ++= Seq(
-      "org.typelevel"        %% "cats-effect"         % "3.7.1",
+      "org.typelevel"        %% "cats-effect"         % "3.7.2",
       "org.typelevel"        %% "shapeless3-typeable" % "3.6.0",
       "org.scalatest"        %% "scalatest"           % scalatestVersion % "test,it",
       "org.scalactic"        %% "scalactic"           % scalatestVersion % "test,it",
